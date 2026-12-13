@@ -29,6 +29,7 @@ public class SignalMessageRpcAdapter(
         IEnumerable<string> recipients,
         string message,
         string? messageId = null,
+        string[]? textStyle = null,
         CancellationToken cancellationToken = default)
     {
         // privacy (CLAUDE rule #4): не логувати account(=E.164)/messageId — лише факт виклику.
@@ -52,13 +53,11 @@ public class SignalMessageRpcAdapter(
 
         try
         {
-            var options = new TextMessageOptions.Builder(
-                    account,
-                    recipientList,
-                    message ?? string.Empty)
-                .Build();
+            var builder = new TextMessageOptions.Builder(account, recipientList, message ?? string.Empty);
+            if (textStyle is { Length: > 0 })
+                builder.WithTextStyles(textStyle);
 
-            return await _signalMessage.SendTextMessageAsync(options, cancellationToken).ConfigureAwait(false);
+            return await _signalMessage.SendTextMessageAsync(builder.Build(), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

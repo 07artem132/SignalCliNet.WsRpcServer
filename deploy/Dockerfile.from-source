@@ -7,13 +7,11 @@
 #
 #   <parent>/
 #     JSON-RPC.NET/
-#     SignalCli.NET/
+#     SignalCli.NET/  (source for 4.12.0; must include WithTextStyles)
 #     SignalCliNet.WsRpcServer/
 #
 # Build from that parent directory:
-#   docker build -f SignalCliNet.WsRpcServer/deploy/Dockerfile -t wsrpcserver .
-#
-# (docker-compose.yml already sets `context: ..` and this Dockerfile path.)
+#   docker build -f SignalCliNet.WsRpcServer/deploy/Dockerfile.from-source -t wsrpcserver .
 
 # ----------------------------------------------------------------------------
 # Stage 1 — build dependency feed + publish the server

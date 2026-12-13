@@ -41,6 +41,30 @@ public class SignalMessageRpcAdapterTests
             Times.Once);
     }
 
+    [Fact]
+    public async Task SendTextMessage_ExplicitStyles_ForwardLiteralGroupTextAndCancellation()
+    {
+        const string group = "DXYNwFqSZ9qTG4sizURl7cvBLyYKVRtpfU69z4wlhIc=";
+        const string message = "😀 **literal**\n";
+        string[] styles = ["3:11:BOLD"];
+        var token = TestContext.Current.CancellationToken;
+        var facade = new Mock<ISignalMessage>();
+        TextMessageOptions? sent = null;
+        facade.Setup(m => m.SendTextMessageAsync(It.IsAny<TextMessageOptions>(), token))
+            .Callback<TextMessageOptions, CancellationToken>((options, _) => sent = options)
+            .ReturnsAsync(new SendMessageResponse([], 42));
+
+        var adapter = CreateAdapter(facade);
+        await adapter.SendTextMessage("+10000000001", [group], message, textStyle: styles, cancellationToken: token);
+
+        var recipient = Assert.IsType<GroupRecipient>(Assert.Single(sent!.Recipients));
+        Assert.Equal(group, recipient.Identifier);
+        Assert.Equal(message, sent.Message);
+        Assert.Equal(styles, sent.TextStyles);
+        Assert.False(sent.UseStyle);
+        facade.Verify(m => m.SendTextMessageAsync(It.IsAny<TextMessageOptions>(), token), Times.Once);
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("   ")]

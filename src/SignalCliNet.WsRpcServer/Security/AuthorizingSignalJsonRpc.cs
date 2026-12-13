@@ -234,6 +234,13 @@ public sealed class AuthorizingSignalJsonRpc : JsonRpc
                 chatGroupId = targets[0];
         }
 
+        // Відмова у стилях має передувати admission, idempotency claim і черзі coalescer.
+        if (policy.Method == "sendTextMessage" &&
+            TextStylePreflight.Check(request, chatGroupId is not null && _chatCoalescer is not null) is { } styleError)
+        {
+            return styleError;
+        }
+
         var dedupScope = chatGroupId is null ? null : IdempotentSendCoordinator.ChatScope(chatGroupId);
 
         // 2b. Admission + idempotency (W16, tasks 3.2/3.3/4.1): ЛИШЕ для send-like методів (політика несе

@@ -2,7 +2,7 @@
 #
 # Package-based build for SignalCliNet.WsRpcServer.
 #
-# Dependencies (SignalCli.NET, JSON-RPC.NET, SignalCli.Runtime) are restored as
+# Dependencies (including SignalCli.NET 4.12.0) are restored as
 # NuGet packages from GitHub Packages (nuget.pkg.github.com/07artem132) — no
 # sibling source checkouts needed. Build context is THIS repo only.
 #

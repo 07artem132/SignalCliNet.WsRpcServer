@@ -31,7 +31,7 @@
       <!-- CRC32 для checksum-сегмента opaque-токена (fast-reject малформлених токенів БЕЗ
            звернення до стору й HMAC). Microsoft-мейнтейнений, 10.0.x у лінії net10; з nuget.org. -->
       <PackageReference Include="System.IO.Hashing" Version="10.0.14" />
-      <PackageReference Include="SignalCli.NET" Version="4.11.0" />
+      <PackageReference Include="SignalCli.NET" Version="4.12.0" />
       <PackageReference Include="SignalCli.Runtime" Version="0.14.6.1" />
       <PackageReference Include="StreamJsonRpc" Version="2.26.150" />
       <!-- Закриваємо транзитивні вразливості StreamJsonRpc → MessagePack: 2.5.192
