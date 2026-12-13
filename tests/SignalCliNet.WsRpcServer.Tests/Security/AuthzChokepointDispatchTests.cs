@@ -1,15 +1,22 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Moq;
 using Nerdbank.Streams;
+using SignalCli.Interfaces.Signal;
 using SignalCli.Models.Signal.Accounts;
 using SignalCli.Models.Signal.Groups;
+using SignalCli.Models.Signal.Message;
 using SignalCliNet.WsRpcServer.Deployment;
 using SignalCliNet.WsRpcServer.Security;
 using SignalCliNet.WsRpcServer.Security.Admission;
+using SignalCliNet.WsRpcServer.Security.Fail;
 using SignalCliNet.WsRpcServer.Serialization;
+using SignalCliNet.WsRpcServer.Services;
 using StreamJsonRpc;
+using StreamJsonRpc.Protocol;
 using Xunit;
 
 namespace SignalCliNet.WsRpcServer.Tests.Security;
@@ -288,6 +295,125 @@ public sealed class AuthzChokepointDispatchTests : IDisposable
     }
 
     [Fact]
+    public async Task StyledGroupSend_PassesAdmissionAndForwardsLiteralBodyAndRanges()
+    {
+        const string message = "😀 **literal**\n";
+        string[] styles = ["3:11:BOLD"];
+        var facade = new Mock<ISignalMessage>();
+        TextMessageOptions? sent = null;
+        facade.Setup(m => m.SendTextMessageAsync(It.IsAny<TextMessageOptions>(), It.IsAny<CancellationToken>()))
+            .Callback<TextMessageOptions, CancellationToken>((options, _) => sent = options)
+            .ReturnsAsync(new SendMessageResponse([], 42));
+        var admissionCalls = 0;
+        var client = CreatePair(UserPrincipal(AccountA), CreateMessageAdapter(facade), admitSends: recipients =>
+        {
+            Assert.Equal(OwnGroupId, Assert.Single(recipients));
+            admissionCalls++;
+            return AdmissionDecision.Allow;
+        });
+
+        var result = await client.InvokeWithParameterObjectAsync<SendMessageResponse>("sendTextMessage", new
+        {
+            account = AccountA, recipients = new[] { OwnGroupId }, message, messageId = "release-1", textStyle = styles,
+        }, TestContext.Current.CancellationToken);
+
+        Assert.Equal(42L, result.TimeStamp);
+        Assert.Equal(1, admissionCalls);
+        Assert.Equal(message, sent!.Message);
+        Assert.Equal(styles, sent.TextStyles);
+        var group = Assert.IsType<GroupRecipient>(Assert.Single(sent.Recipients));
+        Assert.Equal(OwnGroupId, group.Identifier);
+    }
+
+    [Theory]
+    [InlineData("0:2:NOT_SUPPORTED", true)]
+    [InlineData("1:1:BOLD", false)]
+    [InlineData("3:0:BOLD", false)]
+    [InlineData("3:99:BOLD", false)]
+    [InlineData("0:2:BOLD|0:2:ITALIC", false)]
+    [InlineData("0:2:BOLD:EXTRA", false)]
+    [InlineData("0\0:2:NOT_SUPPORTED", false)]
+    [InlineData("0:2:NOT_SUPPORTED|1:1:BOLD", false)]
+    [InlineData(null, false)]
+    public async Task StyledSend_PreflightRefusal_IsCorrelatedAndNeverDispatched(string? ranges, bool canFallback)
+    {
+        var facade = new Mock<ISignalMessage>(MockBehavior.Strict);
+        var admissions = 0;
+        var (clientStream, serverStream) = FullDuplexStream.CreatePair();
+        using var server = new AuthorizingSignalJsonRpc(
+            new HeaderDelimitedMessageHandler(serverStream, serverStream, CreateFormatter()),
+            UserPrincipal(AccountA), new SignalRpcPolicyRegistry(), admitSends: _ =>
+            {
+                admissions++;
+                return AdmissionDecision.Allow;
+            });
+        server.AddLocalRpcTarget(CreateMessageAdapter(facade), new JsonRpcTargetOptions
+        {
+            MethodNameTransform = CommonMethodNameTransforms.CamelCase,
+        });
+        server.StartListening();
+
+        using var client = new HeaderDelimitedMessageHandler(clientStream, clientStream, CreateFormatter());
+        var token = TestContext.Current.CancellationToken;
+        var request = new JsonRpcRequest
+        {
+            RequestId = new RequestId(41),
+            Method = "sendTextMessage",
+            NamedArguments = new Dictionary<string, object?>
+            {
+                ["account"] = AccountA, ["recipients"] = new[] { OwnGroupId }, ["message"] = "😀 **literal**\n",
+                ["textStyle"] = ranges is null ? new[] { 1 } : ranges.Split('|'),
+            },
+        };
+        await client.WriteAsync(request, token);
+        var response = Assert.IsAssignableFrom<JsonRpcError>(await client.ReadAsync(token));
+
+        Assert.Equal(request.RequestId, response.RequestId);
+        var error = Assert.IsAssignableFrom<JsonRpcError.ErrorDetail>(response.Error);
+        Assert.Equal(JsonRpcErrorCode.InvalidParams, error.Code);
+        var data = error.GetData(typeof(JsonElement));
+        if (canFallback)
+        {
+            var marker = Assert.IsType<JsonElement>(data);
+            Assert.Equal("unsupported_text_style", marker.GetProperty("reason").GetString());
+            Assert.False(marker.GetProperty("handoff").GetBoolean());
+        }
+        else
+        {
+            Assert.False(data is JsonElement { ValueKind: JsonValueKind.Object } details &&
+                (details.TryGetProperty("reason", out _) || details.TryGetProperty("handoff", out _)));
+        }
+        Assert.Equal(0, admissions);
+        facade.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task StyledSend_PostDispatchInvalidParams_DoesNotAuthorizeFallback()
+    {
+        var facade = new Mock<ISignalMessage>();
+        facade.Setup(m => m.SendTextMessageAsync(It.IsAny<TextMessageOptions>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new SignalCli.Exceptions.JsonRpcException(
+                new SignalCli.Models.Rpc.JsonRpcError { Code = -32602, Message = "Upstream rejected parameter." }));
+        var client = CreatePair(UserPrincipal(AccountA), CreateMessageAdapter(facade));
+
+        var response = await Assert.ThrowsAsync<RemoteInvocationException>(() =>
+            client.InvokeWithParameterObjectAsync<SendMessageResponse>("sendTextMessage", new
+            {
+                account = AccountA, recipients = new[] { OwnGroupId }, message = "x", textStyle = new[] { "0:1:BOLD" },
+            }, TestContext.Current.CancellationToken));
+
+        Assert.Equal(RpcErrorSanitizer.InternalErrorCode, response.ErrorCode);
+        Assert.Null(response.ErrorData);
+        facade.Verify(m => m.SendTextMessageAsync(It.IsAny<TextMessageOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private static SignalMessageRpcAdapter CreateMessageAdapter(Mock<ISignalMessage> facade) =>
+        new(facade.Object,
+            new UpstreamSendFailureMapper(new NoopGlobalPauseGate(), Options.Create(new GlobalPauseOptions()),
+                NullLogger<UpstreamSendFailureMapper>.Instance),
+            NullLogger<SignalMessageRpcAdapter>.Instance);
+
+    [Fact]
     public async Task Task45_GroupIdPlusMalformed_StillRejected()
     {
         var target = new MessageTarget();
@@ -314,8 +440,10 @@ public sealed class AuthzChokepointDispatchTests : IDisposable
 
     // ---------- 3.2/4.1 Admission (W16): send-deny → -32005 + data.retry_after ----------
 
-    [Fact]
-    public async Task Admission_DeniesSend_Returns32005_WithInBandRetryAfter_TargetNotReached()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Admission_DeniesSend_Returns32005_WithInBandRetryAfter_TargetNotReached(bool styled)
     {
         var target = new MessageTarget();
         var admissionCalled = false;
@@ -333,6 +461,7 @@ public sealed class AuthzChokepointDispatchTests : IDisposable
                 account = AccountA,
                 recipients = new[] { AccountB },
                 message = "hi",
+                textStyle = styled ? new[] { "0:2:BOLD" } : null,
             }, TestContext.Current.CancellationToken));
 
         Assert.True(admissionCalled, "Send-метод МУСИТЬ проходити admission.");
@@ -605,7 +734,7 @@ public sealed class AuthzChokepointDispatchTests : IDisposable
 
         public string? LastAccount { get; private set; }
 
-        public Task<string> SendTextMessage(string account, List<string> recipients, string message)
+        public Task<string> SendTextMessage(string account, List<string> recipients, string message, string? messageId = null, string[]? textStyle = null)
         {
             Invoked = true;
             LastAccount = account;

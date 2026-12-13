@@ -113,6 +113,29 @@ public sealed class TeamNotifyDodTests : IDisposable
     }
 
     [Fact]
+    public async Task StyledAliasSend_RequiresGroupClaimAndKeepsChatScopedDedup()
+    {
+        var team = Team("A", "ta-x");
+        Member(team, "m-y");
+        Team("B", "ta-y");
+        Bind("ta-x", "dir:1", GroupG);
+        string[] styles = ["0:5:BOLD"];
+
+        var denied = await Assert.ThrowsAsync<RemoteInvocationException>(() =>
+            Send(Pair("ta-y"), "alias:dir:1", "alarm", "release-1", styles));
+        Assert.Equal(GroupClaimErrorCodes.SendDenied, denied.ErrorCode);
+        Assert.Empty(_sent);
+
+        var sent = await Send(Pair("ta-x"), "alias:dir:1", "alarm", "release-1", styles);
+        var replay = await Send(Pair("m-y"), "alias:dir:1", "alarm", "release-1", styles);
+
+        Assert.Equal(sent.TimeStamp, replay.TimeStamp);
+        var options = Assert.Single(_sent);
+        Assert.Equal(GroupG, Assert.IsType<GroupRecipient>(Assert.Single(options.Recipients)).Identifier);
+        Assert.Equal(styles, options.TextStyles);
+    }
+
+    [Fact]
     public async Task MalformedAlias_RejectedBeforeDispatch()
     {
         Team("A", "ta-x");
@@ -191,6 +214,30 @@ public sealed class TeamNotifyDodTests : IDisposable
     // ---------------------------------------------------------------- coalescing у chokepoint'і
 
     [Fact]
+    public async Task Coalescing_StyledRefusalDoesNotQueueOrReserveMessageId()
+    {
+        Team("A", "ta-x");
+        Bind("ta-x", "dir:1", GroupG);
+        var coalescer = new ChatCoalescer(
+            _signal.Object, Options.Create(new NotifyOptions { CoalesceWindowSeconds = 300 }), _time,
+            NullLogger<ChatCoalescer>.Instance);
+        var client = Pair("ta-x", coalescer);
+
+        var refused = await Assert.ThrowsAsync<RemoteMethodNotFoundException>(() =>
+            Send(client, "alias:dir:1", "alarm", "release-1", ["0:5:BOLD"]));
+        Assert.Equal(JsonRpcErrorCode.InvalidParams, refused.ErrorCode);
+        Assert.Empty(_sent);
+
+        var plain = await Send(client, "alias:dir:1", "alarm", "release-1");
+        Assert.Equal(42L, plain.TimeStamp);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await coalescer.FlushDueAsync(TestContext.Current.CancellationToken);
+        var sent = Assert.Single(_sent);
+        Assert.Equal("alarm", sent.Message);
+        Assert.Null(sent.TextStyles);
+    }
+
+    [Fact]
     public async Task Coalescing_SecondMessageQueued_FlushedAtWindowEnd()
     {
         Team("A", "ta-x");
@@ -257,9 +304,10 @@ public sealed class TeamNotifyDodTests : IDisposable
         Assert.True(_claims.Confirm(GroupClaimService.ComputeCodeHash(normalized), groupId, AciAnchor));
     }
 
-    private static Task<SendMessageResponse> Send(JsonRpc client, string recipient, string text, string? messageId = null) =>
+    private static Task<SendMessageResponse> Send(
+        JsonRpc client, string recipient, string text, string? messageId = null, string[]? textStyle = null) =>
         client.InvokeWithParameterObjectAsync<SendMessageResponse>(
-            "sendTextMessage", new { account = Bot, recipients = new[] { recipient }, message = text, messageId });
+            "sendTextMessage", new { account = Bot, recipients = new[] { recipient }, message = text, messageId, textStyle });
 
     private JsonRpc Pair(string identityId, ChatCoalescer? coalescer = null)
     {
