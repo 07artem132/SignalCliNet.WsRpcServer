@@ -7,6 +7,12 @@
 
 ## [Unreleased]
 
+## [2.6.0] — 2026-12-13
+
+Автоматичний реліз (`scripts/auto-release.sh`): conventional-commit bump із комітів після попереднього тегу.
+
+- feat(rpc): accept text styles in sendTextMessage (#35) (14d2766)
+
 ## [2.5.0] — 2026-11-06
 
 ### Added
