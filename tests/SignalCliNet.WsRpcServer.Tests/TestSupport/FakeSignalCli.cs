@@ -82,10 +82,12 @@ internal sealed class FakeSignalCli : IStreamPairProvider, IJsonRpcClientProvide
     /// <param name="member"><c>result</c> або <c>error</c>.</param>
     /// <param name="value">Значення поля.</param>
     public Task RespondAsync(JsonElement request, string member, object value) =>
-        _responses.WriteLineAsync(JsonSerializer.Serialize(new Dictionary<string, object>
+        WriteLineAsync(JsonSerializer.Serialize(new Dictionary<string, object>
         {
             ["jsonrpc"] = "2.0", ["id"] = request.GetProperty("id"), [member] = value,
         }));
+
+    public Task WriteLineAsync(string line) => _responses.WriteLineAsync(line);
 
     /// <summary>Перезапуск процесу: пара потоків зникає, усі запити в польоті скасовано.</summary>
     public void DropProcess() => _pairs.OnNext(null);

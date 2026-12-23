@@ -183,10 +183,45 @@ public sealed class SendImageMessageTests
             timestamp = 42L,
             results = new[] { new { recipientAddress = new { uuid = UserUuid, number = User }, groupId = Group, type = "SUCCESS" } },
         });
-        await WaitForAsync(() => rpc.Cli.Logs.Any(static line => line.Contains("вміст рядка приховано", StringComparison.Ordinal)));
+        await ReadRedactedEntryAsync(rpc.Cli);
 
         Assert.False(rpc.Cli.HasUnreadRequest);
         AssertLogsArePrivate(rpc.Cli.Logs);
+    }
+
+    [Fact]
+    public async Task LateErrorResponse_KeepsIdAndCodeInLogs_WithoutContent()
+    {
+        await using var rpc = new Harness(requestTimeoutSeconds: 1);
+
+        var pending = rpc.CallAsync(Arguments(OneImage));
+        var request = await rpc.Cli.ReadRequestAsync(Token);
+        AssertUncertain(await pending, FailPathErrorCodes.OutcomeUnknown);
+        await rpc.Cli.RespondAsync(request, "error", new
+        {
+            code = -3, message = $"Failed to send to {User}: {Text}", data = new { groupId = Group },
+        });
+
+        var entry = await ReadRedactedEntryAsync(rpc.Cli);
+        Assert.Contains($"id={request.GetProperty("id").GetString()}, error.code=-3, позиція=—, довжина=", entry, StringComparison.Ordinal);
+        AssertLogsArePrivate(rpc.Cli.Logs);
+    }
+
+    [Theory]
+    [InlineData("""{"id":"7","error":{"code":-1,"message":"literal +380222222222"#""", "id=7, error.code=-1, позиція=62, довжина=63.")]
+    [InlineData("""literal +380222222222""", "id=—, error.code=—, позиція=0, довжина=21.")]
+    [InlineData("""{"id":"+380222222222","error":{"code":"literal"}}""", "id=—, error.code=—, позиція=—, довжина=49.")]
+    [InlineData("""{"id":380222222222,"error":{"code":380222222}}""", "id=—, error.code=—, позиція=—, довжина=46.")]
+    [InlineData("""{"\ud800":"literal","id":8}""", "id=8, error.code=—, позиція=—, довжина=27.")]
+    public async Task UnreadableLine_KeepsOnlySafeFieldsInLogs(string line, string expected)
+    {
+        await using var cli = new FakeSignalCli();
+
+        await cli.WriteLineAsync(line);
+
+        Assert.EndsWith(expected, (await ReadRedactedEntryAsync(cli)).TrimEnd(), StringComparison.Ordinal);
+        AssertLogsArePrivate(cli.Logs);
+        Assert.DoesNotContain(cli.Logs, static entry => entry.Contains("380222222", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -285,12 +320,16 @@ public sealed class SendImageMessageTests
     private static string[] Strings(JsonElement parent, string name) =>
         parent.GetProperty(name).EnumerateArray().Select(static item => item.GetString()!).ToArray();
 
-    private static async Task WaitForAsync(Func<bool> condition)
+    private static async Task<string> ReadRedactedEntryAsync(FakeSignalCli cli)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(10));
-        while (!condition())
+        while (true)
+        {
+            if (cli.Logs.FirstOrDefault(static line => line.Contains("вміст рядка приховано", StringComparison.Ordinal)) is { } entry)
+                return entry;
             await Task.Delay(10, timeout.Token);
+        }
     }
 
     private sealed class Harness : IAsyncDisposable
