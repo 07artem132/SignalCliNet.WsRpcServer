@@ -36,6 +36,13 @@ public static class FailPathErrorCodes
         "Previous send with this messageId is unresolved; outcome unknown — do not blindly retry.";
 
     /// <summary>
+    /// Human-safe, PII-free client message for <see cref="OutcomeUnknown"/> when <c>sendImageMessage</c> lost the
+    /// signal-cli response (timeout, daemon restart, broken stream).
+    /// </summary>
+    public const string ImageOutcomeUnknownMessage =
+        "Delivery outcome is unknown; the message may have been sent. Do not retry automatically.";
+
+    /// <summary>
     /// A send to a recipient whose Signal identity key is untrusted (upstream <c>-4</c>). Per-recipient and
     /// actionable (verify the safety number, then resend) — deliberately NOT a global pause (unlike -5/-6).
     /// </summary>

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Nerdbank.Streams;
+using SignalCli.Interfaces.Rpc;
 using SignalCli.Interfaces.Signal;
 using SignalCli.Models.Signal.Accounts;
 using SignalCli.Models.Signal.Groups;
@@ -409,6 +410,7 @@ public sealed class AuthzChokepointDispatchTests : IDisposable
 
     private static SignalMessageRpcAdapter CreateMessageAdapter(Mock<ISignalMessage> facade) =>
         new(facade.Object,
+            Mock.Of<IJsonRpcClientProvider>(),
             new UpstreamSendFailureMapper(new NoopGlobalPauseGate(), Options.Create(new GlobalPauseOptions()),
                 NullLogger<UpstreamSendFailureMapper>.Instance),
             NullLogger<SignalMessageRpcAdapter>.Instance);

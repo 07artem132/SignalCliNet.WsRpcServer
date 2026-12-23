@@ -46,7 +46,7 @@ flowchart TB
     subgraph ADP["RPC-адаптери (stateless щодо principal)"]
       A1["Accounts: listAccounts"]
       A2["Devices: startLink / finishLink\nper-call timeout ≥ TTL (D16+W9)"]
-      A3["Message: sendTextMessage"]
+      A3["Message: sendTextMessage / sendImageMessage"]
       A4["Groups: listGroups"]
       AEV["Events: subscribe (Phase-3)"]
     end

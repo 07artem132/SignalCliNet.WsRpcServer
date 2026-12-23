@@ -738,20 +738,28 @@ public sealed class SignalRpcSession : AbstractJsonRpcSession
                 return;
             }
 
+            SessionAuthState state;
+            lock (_authLock)
+            {
+                state = _authMachine.State;
+            }
+
+            // Власна стеля sendImageMessage діє лише для активної/disabled-сесії; решта кадрів, і весь pre-auth,
+            // лишаються під MaxMessageSizeBytes.
+            JsonElement? imageRequestId = null;
+            var isImageRequest =
+                size > Math.Min(_config.MaxMessageSizeBytes, ImagePreflight.MaxRequestBytes) &&
+                state is SessionAuthState.Active or SessionAuthState.Disabled &&
+                ImagePreflight.IsImageRequest(buffer.AsSpan((int)offset, (int)size), out imageRequestId);
+
             // Check message size limit for DOS protection
-            if (size > _config.MaxMessageSizeBytes)
+            if (size > _config.MaxMessageSizeBytes && !isImageRequest)
             {
                 Logger.LogWarning("Message exceeds maximum allowed size ({Size} > {MaxSize}) for client {ClientId}",
                     size, _config.MaxMessageSizeBytes, Id);
 
                 Close(WebSocketCloseStatus.MessageTooBig, "Message exceeds size limit");
                 return;
-            }
-
-            SessionAuthState state;
-            lock (_authLock)
-            {
-                state = _authMachine.State;
             }
 
             // Pre-auth: усе, що не активна/disabled-сесія, йде в окремий обробник (НЕ в _messageHandler).
@@ -777,6 +785,20 @@ public sealed class SignalRpcSession : AbstractJsonRpcSession
 
                 // Прийнятий кадр — переармовуємо idle-таймер (мовчання довше за вікно → close 1000).
                 ArmIdleTimer();
+            }
+
+            if (isImageRequest && size > ImagePreflight.MaxRequestBytes)
+            {
+                Logger.LogWarning("sendImageMessage: кадр завеликий ({Size}Б) для клієнта {ClientId} — відмова.", size, Id);
+                if (imageRequestId is { } requestId)
+                {
+                    SendErrorFrame(
+                        requestId, (int)StreamJsonRpc.Protocol.JsonRpcErrorCode.InvalidParams,
+                        ImagePreflight.RefusalMessage("Request is too large: at most 3 MiB is allowed."),
+                        new SendRefusalData("invalid_images"));
+                }
+
+                return;
             }
 
             // NetCoreServer has already handled WebSocket fragmentation, pass the complete message to the handler
@@ -903,7 +925,7 @@ public sealed class SignalRpcSession : AbstractJsonRpcSession
         {
             Logger.LogInformation("Сесія {ClientId}: pre-auth redeemInvite відхилено ({Code}).", Id, (int)ex.ErrorCode);
             if (ackId is { } errorId)
-                SendPreAuthError(errorId, (int)ex.ErrorCode, ex.Message, ex.ErrorData as RateLimitErrorData);
+                SendErrorFrame(errorId, (int)ex.ErrorCode, ex.Message, ex.ErrorData as RateLimitErrorData);
             CloseAuth(AuthCloseCodes.TokenRejected, AuthCloseReasons.Invalid);
             return;
         }
@@ -936,8 +958,8 @@ public sealed class SignalRpcSession : AbstractJsonRpcSession
         SendTextAsync(buffer.WrittenSpan);
     }
 
-    // Error-кадр pre-auth виклику: {code, message[, data.retry_after]} — без деталей винятку (санітизовано).
-    private void SendPreAuthError(JsonElement id, int code, string message, RateLimitErrorData? rateLimit)
+    // Error-кадр повз форматтер: {code, message[, data]} — без деталей винятку (санітизовано).
+    private void SendErrorFrame(JsonElement id, int code, string message, object? data)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
@@ -950,12 +972,10 @@ public sealed class SignalRpcSession : AbstractJsonRpcSession
             writer.WriteStartObject();
             writer.WriteNumber("code", code);
             writer.WriteString("message", message);
-            if (rateLimit is not null)
+            if (data is not null)
             {
                 writer.WritePropertyName("data");
-                writer.WriteStartObject();
-                writer.WriteNumber("retry_after", rateLimit.RetryAfter);
-                writer.WriteEndObject();
+                JsonSerializer.Serialize(writer, data, data.GetType(), SignalCliSerializerContext.Default);
             }
 
             writer.WriteEndObject();

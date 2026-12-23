@@ -18,7 +18,7 @@
 
 ### Requirement: RPC-поверхня Фази 1
 Сервер SHALL експонувати через `RpcServiceRegistry`: `ISignalAccountsRpc` (`listAccounts`),
-`ISignalDevicesRpc` (`startLink`/`finishLink`), `ISignalMessageRpc` (`sendTextMessage`),
+`ISignalDevicesRpc` (`startLink`/`finishLink`), `ISignalMessageRpc` (`sendTextMessage`/`sendImageMessage`),
 `ISignalGroupsRpc` (`listGroups`). Auth відсутній (компенсовано loopback-bind).
 
 #### Scenario: клієнт викликає зареєстрований RPC-метод
@@ -29,13 +29,32 @@
 Сесія SHALL закривати з'єднання (`MessageTooBig`) на повідомленні, що перевищує
 `MaxMessageSizeBytes`. Чек — на зібраному повідомленні (post-assembly); захист
 під час накопичення фреймів — поза app-шаром (accepted-risk D5/U1, зовнішній L4).
+Для `sendImageMessage` в автентифікованій (або loopback без auth) сесії стеля SHALL бути 3 MiB.
 
 #### Scenario: повідомлення понад ліміт
 - **WHEN** клієнт шле повідомлення, більше за `MaxMessageSizeBytes`
 - **THEN** сесія закривається з `MessageTooBig`
 
+#### Scenario: завеликий sendImageMessage
+- **WHEN** запит `sendImageMessage` більший за 3 MiB
+- **THEN** відповідь — `-32602` з `reason=invalid_images`, `handoff=false`, а з'єднання лишається відкритим
+
+### Requirement: Надсилання зображень
+`sendImageMessage` SHALL надсилати текст, діапазони стилів і 1–2 зображення (PNG/JPEG за вмістом, до 1 MiB кожне)
+одним запитом `send` до signal-cli. Сервер SHALL NOT відкривати шляхи від клієнта, створювати тимчасові файли чи
+автоматично повторювати надсилання.
+
+#### Scenario: відмова до передачі
+- **WHEN** зображення, отримувачі або стилі не проходять перевірку
+- **THEN** відповідь — `-32602` з `error.data` `{reason, handoff:false}`, а signal-cli не отримує нічого
+
+#### Scenario: відповідь signal-cli втрачено
+- **WHEN** після передачі настав таймаут або signal-cli перезапустився
+- **THEN** відповідь — `-32011` без `handoff`, повторного надсилання немає
+
 ### Requirement: Privacy у логах
-Логи SHALL NOT містити тіла повідомлень, номери (E.164), токени, device-link URI.
+Логи SHALL NOT містити тіла повідомлень, зображення, номери (E.164), group-id, токени, device-link URI. Рядки
+signal-cli на рівнях вище `Trace` пишуться без вмісту.
 `ConsoleTraceListener` на `JsonRpc.TraceSource` заборонений (A2); `account` не входить
 у шаблони Information-логів адаптерів (W6).
 

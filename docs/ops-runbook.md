@@ -33,6 +33,7 @@ V10 catch-матриця (`Security/Fail/UpstreamSendFailureMapper.cs`) навк
 | базовий `JsonRpcException` (`-1`/`-3`/…) | `-32603` (generic internal) | ні |
 | restart-cancel / IO / timeout / disposed (W10) | `-32009` (service restarting, retry) | ні |
 | client-cancel (client token скасовано) | пропускається (StreamJsonRpc) | ні |
+| `sendImageMessage`: restart-cancel / IO / timeout / disposed / несподіване | `-32011` (outcome unknown, не повторювати) | ні |
 | idempotency pending (at-most-once) | `-32011` (outcome unknown) | ні |
 | несподіване | `-32000` (generic invocation-error) | ні |
 
@@ -62,6 +63,9 @@ Upstream `SignalCliHealthMonitor` (SignalCli.NET) при фейлі **force-ре
 типізованим кодом **`-32009` «service restarting; retry»** (з кореляцією request-id — нотіф не губиться
 мовчки), а НЕ мовчазною втратою. **Клієнт зобов'язаний ретраїти** (ідемпотентно — краще з `messageId`,
 див. нижче). Це відрізняється від client-cancel (розрив з боку клієнта), який просто пропускається.
+
+Виняток — `sendImageMessage`: розрив після передачі дає `-32011`, бо повідомлення могло дійти. Клієнт **не** повторює
+його автоматично.
 
 ## Клієнтський контракт (task 3.1)
 

@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Nerdbank.Streams;
+using SignalCli.Interfaces.Rpc;
 using SignalCli.Interfaces.Signal;
 using SignalCli.Models.Signal.Groups;
 using SignalCli.Models.Signal.Message;
@@ -18,6 +19,7 @@ using SignalCliNet.WsRpcServer.Security.Idempotency;
 using SignalCliNet.WsRpcServer.Serialization;
 using SignalCliNet.WsRpcServer.Services;
 using SignalCliNet.WsRpcServer.Tests.Security;
+using SignalCliNet.WsRpcServer.Tests.TestSupport;
 using StreamJsonRpc;
 using StreamJsonRpc.Protocol;
 using Xunit;
@@ -268,6 +270,40 @@ public sealed class TeamNotifyDodTests : IDisposable
         Assert.Equal("two" + ChatCoalescer.Separator + "three", _sent[1].Message);
     }
 
+    [Fact]
+    public async Task Coalescing_ImagesAreSentAtOnce_AndDeduplicatedByMessageId()
+    {
+        Team("A", "ta-x");
+        Bind("ta-x", "dir:1", GroupG);
+        var coalescer = new ChatCoalescer(
+            _signal.Object, Options.Create(new NotifyOptions { CoalesceWindowSeconds = 300 }), _time,
+            NullLogger<ChatCoalescer>.Instance);
+        await using var cli = new FakeSignalCli();
+        var client = Pair("ta-x", coalescer, cli);
+        await Send(client, "alias:dir:1", "one", "m-1");   // відкриває вікно: наступний текст пішов би в чергу
+
+        Task<SendMessageResponse> SendImage() => client.InvokeWithParameterObjectAsync<SendMessageResponse>(
+            "sendImageMessage",
+            new
+            {
+                account = Bot, recipients = new[] { "alias:dir:1" }, message = "two", messageId = "m-2",
+                textStyle = new[] { "0:3:BOLD" }, images = new[] { Convert.ToBase64String(TestImages.Png()) },
+            });
+
+        var pending = SendImage();
+        var request = await cli.ReadRequestAsync(TestContext.Current.CancellationToken);
+        await cli.RespondAsync(request, "result", new { timestamp = 77L });
+
+        Assert.Equal(77L, (await pending).TimeStamp);
+        Assert.Equal(GroupG, request.GetProperty("params").GetProperty("group-id")[0].GetString());
+        Assert.Equal(77L, (await SendImage()).TimeStamp);
+        Assert.False(cli.HasUnreadRequest);
+
+        _time.Advance(TimeSpan.FromMinutes(5));
+        await coalescer.FlushDueAsync(TestContext.Current.CancellationToken);
+        Assert.Single(_sent);
+    }
+
     // ================================================================ helpers
 
     private readonly Dictionary<string, List<string>> _members = new(StringComparer.Ordinal)
@@ -309,7 +345,8 @@ public sealed class TeamNotifyDodTests : IDisposable
         client.InvokeWithParameterObjectAsync<SendMessageResponse>(
             "sendTextMessage", new { account = Bot, recipients = new[] { recipient }, message = text, messageId, textStyle });
 
-    private JsonRpc Pair(string identityId, ChatCoalescer? coalescer = null)
+    private JsonRpc Pair(
+        string identityId, ChatCoalescer? coalescer = null, IJsonRpcClientProvider? rpcClientProvider = null)
     {
         var principal = new SignalPrincipal(identityId, isAdmin: false, hasFullAccess: false, [], []);
         var (clientStream, serverStream) = FullDuplexStream.CreatePair();
@@ -325,6 +362,7 @@ public sealed class TeamNotifyDodTests : IDisposable
             chatCoalescer: coalescer);
         var adapter = new SignalMessageRpcAdapter(
             _signal.Object,
+            rpcClientProvider ?? Mock.Of<IJsonRpcClientProvider>(),
             new UpstreamSendFailureMapper(
                 new NoopGlobalPauseGate(), Options.Create(new GlobalPauseOptions()),
                 NullLogger<UpstreamSendFailureMapper>.Instance),

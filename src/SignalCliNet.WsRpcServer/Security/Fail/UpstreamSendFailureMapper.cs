@@ -108,6 +108,44 @@ public sealed class UpstreamSendFailureMapper(
         }
     }
 
+    /// <summary>
+    /// <see cref="Map"/> for <c>sendImageMessage</c>: a lost response is reported as <c>-32011</c> (outcome
+    /// unknown), never as an invitation to retry, and exception text is not logged, because signal-cli puts the
+    /// whole attachment into its upload error message.
+    /// </summary>
+    /// <param name="ex">The exception thrown around dispatch.</param>
+    /// <param name="clientToken">The client's cancellation token.</param>
+    /// <returns>The sanitized exception to throw.</returns>
+    public Exception MapImageSend(Exception ex, CancellationToken clientToken)
+    {
+        ArgumentNullException.ThrowIfNull(ex);
+
+        switch (ex)
+        {
+            // Ці гілки Map не пишуть тексту винятку.
+            case RpcErrorException:
+            case RateLimitException:
+            case CaptchaRequiredException:
+            case UntrustedIdentityException:
+            case OperationCanceledException when clientToken.IsCancellationRequested:
+                return Map(ex, clientToken, ImagePreflight.Method);
+
+            case JsonRpcException jsonRpc:
+                _logger.LogError(
+                    "Send {Method}: upstream JSON-RPC помилка (код {Code}) → generic -32603.",
+                    ImagePreflight.Method, jsonRpc.Error.Code);
+                return new RpcErrorException(
+                    (JsonRpcErrorCode)RpcErrorSanitizer.InternalErrorCode, "Upstream service error.");
+
+            default:
+                _logger.LogWarning(
+                    "Send {Method}: відповідь signal-cli втрачено ({ExceptionType}) → outcome unknown, -32011.",
+                    ImagePreflight.Method, ex.GetType().Name);
+                return new RpcErrorException(
+                    (JsonRpcErrorCode)FailPathErrorCodes.OutcomeUnknown, FailPathErrorCodes.ImageOutcomeUnknownMessage);
+        }
+    }
+
     // Тригерить глобальну паузу з базовою тривалістю й повертає -32005 з актуальним retry_after (deadline).
     private RpcErrorException PauseAndRateLimit(string reason, string method)
     {

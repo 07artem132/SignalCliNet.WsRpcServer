@@ -16,6 +16,7 @@ using SignalCliNet.WsRpcServer.Interfaces;
 using SignalCliNet.WsRpcServer.Persistence;
 using SignalCliNet.WsRpcServer.Security;
 using SignalCliNet.WsRpcServer.Services;
+using SignalCliNet.WsRpcServer.Tests.TestSupport;
 using WsRpcServer.Core;
 using WsRpcServer.Events;
 using Xunit;
@@ -211,6 +212,66 @@ public sealed class AdmissionDodTests : IDisposable
     }
 
     [Fact]
+    public async Task ImageRequest_HasOwnSizeCap_AndOversizedOneKeepsTheSocket()
+    {
+        using var stack = BuildStack([]);
+        var key = stack.EnrollIdentity("dod-img", out var token);
+        using var ws = await ConnectAsync(stack.Port, [token, RealProto]);
+        await CompletePopAsync(ws, key);
+
+        // Дві картинки по 1 MiB: далеко понад 64KB, але в межах 3 MiB.
+        var image = Convert.ToBase64String(TestImages.Png(1024 * 1024));
+        using var accepted = await SendAndReceiveResponseAsync(ws, ImageFrame(1, image, image));
+        Assert.Equal(1, accepted.RootElement.GetProperty("id").GetInt32());
+        Assert.False(accepted.RootElement.TryGetProperty("error", out _));
+        Assert.Equal(1, stack.BackendCalls);
+
+        using var refused = await SendAndReceiveResponseAsync(ws, ImageFrame(2, image, image, new string('A', 400_000)));
+        Assert.Equal(2, refused.RootElement.GetProperty("id").GetInt32());
+        var error = refused.RootElement.GetProperty("error");
+        Assert.Equal(-32602, error.GetProperty("code").GetInt32());
+        Assert.Equal(
+            "Request is too large: at most 3 MiB is allowed. No message was sent.", error.GetProperty("message").GetString());
+        Assert.Equal("invalid_images", error.GetProperty("data").GetProperty("reason").GetString());
+        Assert.False(error.GetProperty("data").GetProperty("handoff").GetBoolean());
+        Assert.Equal(1, stack.BackendCalls);
+
+        using var text = await SendAndReceiveResponseAsync(ws, SendFrame(3));
+        Assert.Equal(3, text.RootElement.GetProperty("id").GetInt32());
+        Assert.Equal(2, stack.BackendCalls);
+        Assert.DoesNotContain(stack.Logs, line => line.Contains(image[..32], StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task OversizedTextSend_MentioningImageMethod_StillClosesMessageTooBig()
+    {
+        using var stack = BuildStack([]);
+        var key = stack.EnrollIdentity("dod-txt", out var token);
+        using var ws = await ConnectAsync(stack.Port, [token, RealProto]);
+        await CompletePopAsync(ws, key);
+
+        await SendJsonAsync(ws, SendFrame(1).Replace(
+            "\"dod\"", "\"" + new string('a', 70 * 1024) + "\",\"method\":\"sendImageMessage\"", StringComparison.Ordinal));
+
+        var (code, _) = await ReceiveCloseAsync(ws);
+        Assert.Equal((int)WebSocketCloseStatus.MessageTooBig, code);
+        Assert.Equal(0, stack.BackendCalls);
+    }
+
+    [Fact]
+    public async Task ImageRequest_BeforeAuthentication_StaysUnderCommonLimit()
+    {
+        using var stack = BuildStack([]);
+        using var ws = await ConnectAsync(stack.Port, [RealProto], origin: ServerStack.AllowedOrigin);
+
+        await SendJsonAsync(ws, ImageFrame(1, Convert.ToBase64String(TestImages.Png(70 * 1024))));
+
+        var (code, _) = await ReceiveCloseAsync(ws);
+        Assert.Equal((int)WebSocketCloseStatus.MessageTooBig, code);
+        Assert.Equal(0, stack.BackendCalls);
+    }
+
+    [Fact]
     public async Task UnauthenticatedSocket_ClosedByAuthTimeout()
     {
         using var stack = BuildStack(new() { ["Server:Auth:AuthTimeoutSeconds"] = "3" });
@@ -355,6 +416,15 @@ public sealed class AdmissionDodTests : IDisposable
             // Замоканий бекенд: рахує реальні виклики; за потреби «повільний» (тримається TCS-ом, G6).
             var backend = new Mock<ISignalMessageRpc>();
             backend
+                .Setup(m => m.SendImageMessage(
+                    It.IsAny<string>(), It.IsAny<IEnumerable<string>>(), It.IsAny<string>(),
+                    It.IsAny<string?>(), It.IsAny<string[]?>(), It.IsAny<string[]?>(), It.IsAny<CancellationToken>()))
+                .Returns(() =>
+                {
+                    Interlocked.Increment(ref stack._backendCalls);
+                    return Task.FromResult(new SendMessageResponse([], 42));
+                });
+            backend
                 .Setup(m => m.SendTextMessage(
                     It.IsAny<string>(), It.IsAny<IEnumerable<string>>(), It.IsAny<string>(),
                     It.IsAny<string?>(), It.IsAny<string[]?>(), It.IsAny<CancellationToken>()))
@@ -450,6 +520,11 @@ public sealed class AdmissionDodTests : IDisposable
     private static string SendFrame(int id, string account = Account) =>
         "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"sendTextMessage\",\"params\":{" +
         "\"account\":\"" + account + "\",\"recipients\":[\"" + Recipient + "\"],\"message\":\"dod\"}}";
+
+    private static string ImageFrame(int id, params string[] images) =>
+        "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"method\":\"sendImageMessage\",\"params\":{" +
+        "\"account\":\"" + Account + "\",\"recipients\":[\"" + Recipient + "\"],\"message\":\"dod\"," +
+        "\"images\":[\"" + string.Join("\",\"", images) + "\"]}}";
 
     private static async Task<ClientWebSocket> ConnectAsync(int port, string[] subprotocols, string? origin = null)
     {

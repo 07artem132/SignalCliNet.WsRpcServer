@@ -1,9 +1,11 @@
 using Microsoft.Extensions.Logging;
+using SignalCli.Interfaces.Rpc;
 using SignalCli.Interfaces.Signal;
 using SignalCli.Models.Signal.Message;
 using SignalCliNet.WsRpcServer.Interfaces;
 using SignalCliNet.WsRpcServer.Security;
 using SignalCliNet.WsRpcServer.Security.Fail;
+using SignalCliNet.WsRpcServer.Serialization;
 using StreamJsonRpc.Protocol;
 using WsRpcServer.Exceptions;
 
@@ -11,12 +13,16 @@ namespace SignalCliNet.WsRpcServer.Services;
 
 public class SignalMessageRpcAdapter(
     ISignalMessage signalMessage,
+    IJsonRpcClientProvider rpcClientProvider,
     UpstreamSendFailureMapper failureMapper,
     ILogger<SignalMessageRpcAdapter> logger)
     : ISignalMessageRpc
 {
     private readonly ISignalMessage _signalMessage =
         signalMessage ?? throw new ArgumentNullException(nameof(signalMessage));
+
+    private readonly IJsonRpcClientProvider _rpcClientProvider =
+        rpcClientProvider ?? throw new ArgumentNullException(nameof(rpcClientProvider));
 
     private readonly UpstreamSendFailureMapper _failureMapper =
         failureMapper ?? throw new ArgumentNullException(nameof(failureMapper));
@@ -36,20 +42,7 @@ public class SignalMessageRpcAdapter(
         // messageId (idempotency-key) обробляє chokepoint (dedup); тут — не для signal-cli, ігноруємо.
         _logger.LogInformation("RPC: Request to send text message");
 
-        if (string.IsNullOrWhiteSpace(account))
-            throw new RpcErrorException(JsonRpcErrorCode.InvalidParams, "Account cannot be empty");
-
-        // Розпізнаємо групу-recipient (base64 group-id, НЕ валідний user-recipient) → GroupRecipient;
-        // решта — UserRecipient. Без GroupClaim chokepoint відсіює group-id ще до адаптера (лишається
-        // user-only поведінка); з GroupClaim gate вже авторизував групу — тут лише коректний recipient-тип.
-        var recipientList = recipients?
-            .Where(static r => !string.IsNullOrWhiteSpace(r))
-            .Select(static r => ToRecipient(r))
-            .DistinctBy(static r => (r.IsGroup, r.Identifier))
-            .ToList() ?? [];
-
-        if (recipientList.Count == 0)
-            throw new RpcErrorException(JsonRpcErrorCode.InvalidParams, "At least one recipient is required");
+        var recipientList = ResolveRecipients(account, recipients);
 
         try
         {
@@ -69,6 +62,87 @@ public class SignalMessageRpcAdapter(
                 throw;   // пропускаємо оригінал (client-cancel / уже-санітизований) зі збереженням стеку
             throw mapped;
         }
+    }
+
+    public async Task<SendMessageResponse> SendImageMessage(
+        string account,
+        IEnumerable<string> recipients,
+        string message,
+        string? messageId = null,
+        string[]? textStyle = null,
+        string[]? images = null,
+        CancellationToken cancellationToken = default)
+    {
+        // Вміст, межі й склад отримувачів уже перевірив chokepoint (ImagePreflight).
+        ArgumentNullException.ThrowIfNull(images);
+        _logger.LogInformation("RPC: Request to send image message");
+
+        var recipientList = ResolveRecipients(account, recipients);
+        var groups = recipientList.Where(static r => r.IsGroup).Select(static r => r.Identifier).ToArray();
+
+        // SendAttachmentAsync фасаду не приймає готових діапазонів стилів, тому складаємо той самий `send` тут.
+        var parameters = new SendMessageFullParameters(
+            Account: account,
+            Recipients: recipientList.Where(static r => !r.IsGroup).Select(static r => r.Identifier).ToArray(),
+            GroupIds: groups.Length == 0 ? null : groups,
+            NoteToSelf: false,
+            EndSession: false,
+            Message: message ?? string.Empty,
+            Attachments: images.Select(ImagePreflight.ToDataUri).ToArray(),
+            Mentions: null,
+            TextStyle: textStyle is { Length: > 0 } ? textStyle : null,
+            QuoteTimestamp: null,
+            QuoteAuthor: null,
+            QuoteMessage: null,
+            QuoteMention: null,
+            QuoteTextStyle: null,
+            QuoteAttachment: null,
+            PreviewUrl: null,
+            PreviewTitle: null,
+            PreviewDescription: null,
+            PreviewImage: null,
+            Sticker: null,
+            StoryTimestamp: null,
+            StoryAuthor: null,
+            EditTimestamp: null);
+
+        try
+        {
+            // Повз ISignalCliClient: він пише повний виняток у лог, а signal-cli вкладає в текст помилки
+            // завантаження весь data URI.
+            return await _rpcClientProvider.Client.InvokeMethodAsync(
+                "send",
+                parameters,
+                SignalCliSerializerContext.Default.SendMessageFullParameters,
+                SignalCliSerializerContext.Default.SendMessageResponse,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            var mapped = _failureMapper.MapImageSend(ex, cancellationToken);
+            if (ReferenceEquals(mapped, ex))
+                throw;
+            throw mapped;
+        }
+    }
+
+    // Розпізнаємо групу-recipient (base64 group-id, НЕ валідний user-recipient) → GroupRecipient;
+    // решта — UserRecipient. Без GroupClaim chokepoint відсіює group-id ще до адаптера (лишається
+    // user-only поведінка); з GroupClaim gate вже авторизував групу — тут лише коректний recipient-тип.
+    private static List<IRecipient> ResolveRecipients(string account, IEnumerable<string> recipients)
+    {
+        if (string.IsNullOrWhiteSpace(account))
+            throw new RpcErrorException(JsonRpcErrorCode.InvalidParams, "Account cannot be empty");
+
+        var recipientList = recipients?
+            .Where(static r => !string.IsNullOrWhiteSpace(r))
+            .Select(static r => ToRecipient(r))
+            .DistinctBy(static r => (r.IsGroup, r.Identifier))
+            .ToList() ?? [];
+
+        return recipientList.Count > 0
+            ? recipientList
+            : throw new RpcErrorException(JsonRpcErrorCode.InvalidParams, "At least one recipient is required");
     }
 
     // Класифікація recipient'а: група (base64 group-id, не валідний user-id) → GroupRecipient; інакше
