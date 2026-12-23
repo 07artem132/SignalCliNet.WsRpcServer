@@ -64,6 +64,7 @@ public class SignalMessageRpcAdapter(
         }
     }
 
+    /// <inheritdoc />
     public async Task<SendMessageResponse> SendImageMessage(
         string account,
         IEnumerable<string> recipients,
@@ -75,7 +76,7 @@ public class SignalMessageRpcAdapter(
     {
         // Вміст, межі й склад отримувачів уже перевірив chokepoint (ImagePreflight).
         ArgumentNullException.ThrowIfNull(images);
-        _logger.LogInformation("RPC: Request to send image message");
+        _logger.LogInformation("RPC: запит на надсилання повідомлення із зображеннями");
 
         var recipientList = ResolveRecipients(account, recipients);
         var groups = recipientList.Where(static r => r.IsGroup).Select(static r => r.Identifier).ToArray();

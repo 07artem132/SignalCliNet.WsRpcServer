@@ -447,10 +447,12 @@ public sealed class AuthorizingSignalJsonRpc : JsonRpc
             .Distinct(StringComparer.Ordinal)
             .ToList();
         if (targets.Count == 0 ||
-            (targets.Count > 1 && targets.Exists(static r => LooksLikeGroup(r) || TeamAlias.IsAliasRecipient(r))))
+            (targets.Count > 1 && targets.Exists(static r => LooksLikeGroup(r) || TeamAlias.IsAliasRecipient(r))) ||
+            targets.Exists(static r => !LooksLikeGroup(r) && !TeamAlias.TryParseRecipient(r, out _) &&
+                !RecipientValidator.TryNormalizeUserRecipient(r, out _, out _)))
         {
             return ImagePreflight.Refuse(
-                request, "invalid_recipients", "Recipients must be exactly one group or one or more users.");
+                request, "invalid_recipients", "Recipients must be exactly one valid group or one or more valid users.");
         }
 
         if (TextStylePreflight.Check(request, mayCoalesce: false) is not { } styleError)

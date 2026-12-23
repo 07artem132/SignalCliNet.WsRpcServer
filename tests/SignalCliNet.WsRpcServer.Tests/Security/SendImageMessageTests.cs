@@ -98,7 +98,7 @@ public sealed class SendImageMessageTests
         var badCrc = TestImages.Png();
         badCrc[^20] ^= 1;   // дані IDAT; CRC лишається старим
         var zeroWidth = TestImages.Jpeg();
-        zeroWidth[28] = 0;
+        zeroWidth[97] = 0;   // молодший байт ширини в SOF0
 
         return new TheoryData<string, object?, string>
         {
@@ -147,12 +147,15 @@ public sealed class SendImageMessageTests
     [InlineData(" ")]
     [InlineData(Group, OtherGroup)]
     [InlineData(Group, User)]
-    public async Task AmbiguousRecipients_AreRefusedBeforeHandoff(params string[] recipients)
+    [InlineData("bad!")]
+    [InlineData(User, "+123")]
+    [InlineData("alias:")]
+    public async Task InvalidRecipients_AreRefusedBeforeHandoff(params string[] recipients)
     {
         await using var rpc = new Harness();
         await AssertRefusedAsync(
             rpc, Arguments(OneImage, recipients), "invalid_recipients",
-            "Recipients must be exactly one group or one or more users.");
+            "Recipients must be exactly one valid group or one or more valid users.");
     }
 
     [Theory]

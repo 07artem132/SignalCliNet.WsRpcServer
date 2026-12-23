@@ -29,7 +29,7 @@
 Сесія SHALL закривати з'єднання (`MessageTooBig`) на повідомленні, що перевищує
 `MaxMessageSizeBytes`. Чек — на зібраному повідомленні (post-assembly); захист
 під час накопичення фреймів — поза app-шаром (accepted-risk D5/U1, зовнішній L4).
-Для `sendImageMessage` в автентифікованій (або loopback без auth) сесії стеля SHALL бути 3 MiB.
+Для `sendImageMessage` в автентифікованій сесії (або з вимкненим auth) стеля SHALL бути 3 MiB.
 
 #### Scenario: повідомлення понад ліміт
 - **WHEN** клієнт шле повідомлення, більше за `MaxMessageSizeBytes`
