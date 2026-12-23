@@ -54,6 +54,15 @@ public sealed class SignalRpcPolicyRegistry : IRpcPolicyRegistry
             // add-ops-observability (task 3.3): опційний idempotency-key для durable send-dedup.
             MessageIdArgName = "messageId", MessageIdArgIndex = 3,
         },
+        // sendImageMessage — ті самі guard'и; зображення й склад отримувачів перевіряє ImagePreflight.
+        new()
+        {
+            Method = ImagePreflight.Method, Kind = RpcPolicyKind.AccountCommand,
+            AccountArgName = "account", AccountArgIndex = 0,
+            RecipientsArgName = "recipients", RecipientsArgIndex = 1,
+            TextArgName = "message", TextArgIndex = 2,
+            MessageIdArgName = "messageId", MessageIdArgIndex = 3,
+        },
         // subscribe(account, eventTypes) — guard account (підписка на події конкретного акаунта).
         new()
         {

@@ -169,6 +169,12 @@ public sealed class AuthorizingSignalJsonRpc : JsonRpc
             return Error(request, (JsonRpcErrorCode)AccountIsolationGuard.UnauthorizedErrorCode, "Access denied.");
         }
 
+        // 1c. sendImageMessage: зображення, адресати й стилі — ДО решти guard-ів, admission та idempotency claim,
+        //     тож відмова має маркер handoff:false і не лишає слідів. Порожній виклик слугує пробою підтримки.
+        var isImageSend = policy.Method == ImagePreflight.Method;
+        if (isImageSend && CheckImageSend(policy, request) is { } imageError)
+            return imageError;
+
         // 2. Inbound guards (pre-dispatch): anti-IDOR по account + валідація recipient/тексту (D11).
         //    Відмови кидають RpcErrorException; конвертуємо у детермінований JsonRpcError.
         //    Group-claim (add-group-claim-receive): виявляємо gated shared-bot group-send — тоді account-guard
@@ -315,7 +321,8 @@ public sealed class AuthorizingSignalJsonRpc : JsonRpc
         // 2c. Coalescing за чатом (add-team-notify): не перше повідомлення у вікні чату → у чергу, без dispatch.
         //     Admission і dedup уже відпрацювали (повтор того самого messageId не потрапить у чергу двічі).
         //     Клієнт отримує SendMessageResponse без results і з timestamp 0 = «поставлено в чергу».
-        if (isSendLike && chatGroupId is not null && _chatCoalescer is not null && policy.TextArgName is not null)
+        //     Зображення не об'єднуємо: черга тримає лише текст.
+        if (isSendLike && !isImageSend && chatGroupId is not null && _chatCoalescer is not null && policy.TextArgName is not null)
         {
             var text = ExtractString(request, policy.TextArgName, policy.TextArgIndex);
             if (!string.IsNullOrEmpty(text)
@@ -428,6 +435,31 @@ public sealed class AuthorizingSignalJsonRpc : JsonRpc
             Data = new RateLimitErrorData(retryAfterSeconds),
         },
     };
+
+    private static JsonRpcError? CheckImageSend(RpcMethodPolicy policy, JsonRpcRequest request)
+    {
+        if (ImagePreflight.Check(request) is { } imageError)
+            return imageError;
+
+        var targets = ExtractStringList(request, policy.RecipientsArgName!, policy.RecipientsArgIndex)
+            .Where(static r => !string.IsNullOrWhiteSpace(r))
+            .Select(static r => r.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (targets.Count == 0 ||
+            (targets.Count > 1 && targets.Exists(static r => LooksLikeGroup(r) || TeamAlias.IsAliasRecipient(r))) ||
+            targets.Exists(static r => !LooksLikeGroup(r) && !TeamAlias.TryParseRecipient(r, out _) &&
+                !RecipientValidator.TryNormalizeUserRecipient(r, out _, out _)))
+        {
+            return ImagePreflight.Refuse(
+                request, "invalid_recipients", "Recipients must be exactly one valid group or one or more valid users.");
+        }
+
+        if (TextStylePreflight.Check(request, mayCoalesce: false) is not { } styleError)
+            return null;
+        styleError.Error!.Data ??= new SendRefusalData("invalid_text_style");
+        return styleError;
+    }
 
     // Проганяє inbound-перевірки, які МУСЯТЬ відпрацювати до dispatch: жоден малформований чи
     // неавторизований виклик не доходить до signal-cli. isGatedGroupSend=true (group-claim увімкнено,

@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using SignalCli.Extensions;
+using SignalCliNet.WsRpcServer.Diagnostics;
 using SignalCliNet.WsRpcServer.Extensions;
 using WsRpcServer.Core;
 
@@ -42,6 +43,7 @@ public static class Program
                 logging.ClearProviders();
                 logging.AddConfiguration(hostContext.Configuration.GetSection("Logging"));
                 logging.AddConsole();
+                logging.RedactSignalCliLines();
             })
             .Build();
 

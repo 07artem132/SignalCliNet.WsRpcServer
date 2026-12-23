@@ -54,7 +54,7 @@ dotnet run --project src/SignalCliNet.WsRpcServer
 |---|---|---|
 | `Server:Host` | `127.0.0.1` | Адреса прослуховування. **Не став `0.0.0.0` без TLS/firewall** (див. `Server:AllowNonLoopback`). |
 | `Server:Port` | `9000` | Порт WS. |
-| `Server:MaxMessageSizeBytes` | `65536` | **V3.** Стеля розміру WS-кадру (64KB — дефолт деплою). Framework-дефолт бібліотеки — 100MB, завеликий для JSON-RPC-керівних кадрів; менша стеля обмежує пам'ять на кадр. Кадр понад ліміт → close `MessageTooBig` (1009). |
+| `Server:MaxMessageSizeBytes` | `65536` | **V3.** Стеля розміру WS-кадру (64KB — дефолт деплою). Framework-дефолт бібліотеки — 100MB, завеликий для JSON-RPC-керівних кадрів; менша стеля обмежує пам'ять на кадр. Кадр понад ліміт → close `MessageTooBig` (1009). Виняток — `sendImageMessage` після автентифікації або з `Server:Auth:Enabled=false`: до 3 MiB (не налаштовується), більший запит отримує `-32602`, з'єднання лишається. |
 | `Server:AllowNonLoopback` | `false` | **D4 fail-closed.** Свідомий opt-in для не-loopback bind. Сервер **відмовиться стартувати** на не-loopback адресі без цього прапорця. Вимагає `Server:Tls:Enabled=true`. |
 | `Server:Tls:Enabled` | `false` | Підтвердження оператора, що TLS сконфігуровано перед сервером (термінація у reverse-proxy). Передумова для не-loopback bind. |
 | `Server:Tls:Hostname` | — | Internal-hostname у SAN авто-згенерованого server-cert (для internal-CA деплою без домену; опційно). |
@@ -180,7 +180,7 @@ in-flight cap, server-wide гейт до signal-cli) — **опт-ін**, як �
 - **Frame-assembly-тріада — accepted-risk поза app (S5-канон).** Захист від зловмисної WS-фрагментації
   (нескінченні continuation-кадри, повільне складання, зомбі-fragment-буфери) **не** реалізується
   тут — це відповідальність транспорту/reverse-proxy. `permessage-deflate` вимкнено (zip-bomb
-  неможливий, V6), а `MaxMessageSizeBytes` (64KB) обмежує зібраний кадр. Решта тріади — свідомо
+  неможливий, V6), а `MaxMessageSizeBytes` (64KB; для `sendImageMessage` — 3 MiB) обмежує зібраний кадр. Решта тріади — свідомо
   прийнятий ризик на рівні застосунку.
 
 ## Durable-стан і секрети (Фаза 2 фундамент)

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
+using SignalCli.Interfaces.Rpc;
 using SignalCli.Interfaces.Signal;
 using SignalCli.Models.Signal.Message;
 using SignalCliNet.WsRpcServer.Deployment;
@@ -22,7 +23,7 @@ public class SignalMessageRpcAdapterTests
             NullLogger<UpstreamSendFailureMapper>.Instance);
 
     private static SignalMessageRpcAdapter CreateAdapter(Mock<ISignalMessage> facade)
-        => new(facade.Object, CreateMapper(), NullLogger<SignalMessageRpcAdapter>.Instance);
+        => new(facade.Object, Mock.Of<IJsonRpcClientProvider>(), CreateMapper(), NullLogger<SignalMessageRpcAdapter>.Instance);
 
     [Fact]
     public async Task SendTextMessage_ValidInput_ReturnsFacadeResponse()
@@ -120,7 +121,8 @@ public class SignalMessageRpcAdapterTests
                 new SignalCli.Models.Rpc.JsonRpcError { Code = -5, Message = "rate limited" }));
 
         var gate = new RecordingGate();
-        var adapter = new SignalMessageRpcAdapter(facade.Object, CreateMapper(gate), NullLogger<SignalMessageRpcAdapter>.Instance);
+        var adapter = new SignalMessageRpcAdapter(
+            facade.Object, Mock.Of<IJsonRpcClientProvider>(), CreateMapper(gate), NullLogger<SignalMessageRpcAdapter>.Instance);
 
         var ex = await Assert.ThrowsAsync<RpcErrorException>(
             () => adapter.SendTextMessage("+10000000001", ["+10000000002"], "hi", cancellationToken: TestContext.Current.CancellationToken));

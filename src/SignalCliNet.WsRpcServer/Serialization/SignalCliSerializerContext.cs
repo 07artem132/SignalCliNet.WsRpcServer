@@ -4,6 +4,7 @@ using SignalCli.Models.Signal.Devices;
 using SignalCli.Models.Signal.Events;
 using SignalCli.Models.Signal.Message;
 using SignalCliNet.WsRpcServer.Model;
+using SignalCliNet.WsRpcServer.Security;
 using SignalCliNet.WsRpcServer.Security.Admission;
 using WsRpcServer;
 using WsRpcServer.Events;
@@ -30,12 +31,15 @@ namespace SignalCliNet.WsRpcServer.Serialization;
 [JsonSerializable(typeof(HandshakeResponse))]
 [JsonSerializable(typeof(ApiVersionRequirement))]
 [JsonSerializable(typeof(RateLimitErrorData))]
+[JsonSerializable(typeof(SendRefusalData))]
 [JsonSerializable(typeof(ListAccountsResponse))]
 [JsonSerializable(typeof(SyncAccountsResponse))]
 [JsonSerializable(typeof(StartLinkResponse))]
 [JsonSerializable(typeof(StartLinkSessionResponse))]
 [JsonSerializable(typeof(FinishLinkResponse))]
 [JsonSerializable(typeof(SendMessageResponse))]
+// Параметри `send` до signal-cli для sendImageMessage.
+[JsonSerializable(typeof(SendMessageFullParameters))]
 [JsonSerializable(typeof(TextMessageEventArgs))]
 [JsonSerializable(typeof(ReactionEventArgs))]
 [JsonSerializable(typeof(AttachmentEventArgs))]
